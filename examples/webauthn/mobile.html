@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>jsroll — мобильный passkey demo</title>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/twitter-bootstrap/5.3.3/css/bootstrap.min.css" rel="stylesheet" />
+    <script src="../../build/jsroll.min.js" charset="UTF-8"></script>
+    <script src="../../src/jsroll.auth.js" charset="UTF-8"></script>
+    <style>
+        body { padding-top: 5em; padding-bottom: 3em; }
+        .section-card { max-width: 28rem; margin: 0 auto; }
+    </style>
+</head>
+<body>
+    <nav class="navbar navbar-dark bg-dark fixed-top">
+        <div class="container">
+            <span class="navbar-brand">jsroll</span>
+            <a class="btn btn-outline-light btn-sm" href="../index.html">← ко всем примерам</a>
+        </div>
+    </nav>
+
+    <main class="container">
+        <h2>Мобильный вход по passkey — <code>WebAuthn</code></h2>
+        <p class="text-muted">
+            Адаптивный пример на компонентах Bootstrap и обработчиках
+            <code>ui.on()</code> из jsroll. Подтверждение личности происходит
+            в системном окне браузера; сайт не получает биометрические данные.
+        </p>
+
+        <div class="card section-card">
+            <div class="card-body p-4">
+                <div class="text-center mb-3" aria-hidden="true">
+                    <span class="display-4">🔐</span>
+                </div>
+                <h3 class="card-title h4 text-center mb-3">Вход без пароля</h3>
+                <p class="card-text text-muted text-center mb-4">
+                    Используйте passkey на устройстве: например, биометрию или PIN-код.
+                </p>
+
+                <button id="create" class="btn btn-primary btn-lg w-100 mb-2" type="button" disabled>
+                    Добавить passkey к аккаунту
+                </button>
+                <button id="sign-in" class="btn btn-outline-primary btn-lg w-100" type="button" disabled>
+                    Войти с passkey
+                </button>
+
+                <div id="status" class="alert alert-secondary mt-3 mb-0" role="status" aria-live="polite">
+                    Проверяем поддержку passkey…
+                </div>
+            </div>
+        </div>
+
+        <div class="alert alert-warning section-card mt-3">
+            Для работы откройте страницу на том же origin, что и dashboard-web,
+            по HTTPS (или localhost), и примените миграцию
+            <code>Application/setup/passkeys.sql</code>. Добавление passkey
+            требует действующего входа в dashboard; вход без пароля поддерживает
+            discoverable passkeys. Биометрические данные не покидают устройство.
+        </div>
+
+        <p class="text-center mt-3">
+            <a href="index.html">Открыть подробный пример API jsroll.auth.js</a>
+        </p>
+    </main>
+
+    <script>
+    (function () {
+        var webauthn = new WebAuthn({ rpName: 'dashboard-web' });
+        var createButton = ui.el('#create');
+        var signInButton = ui.el('#sign-in');
+        var status = ui.el('#status');
+        var busy = false;
+
+        function setStatus(message, state) {
+            status.textContent = message;
+            status.className = 'alert mt-3 mb-0';
+            status.classList.add(state === 'success' ? 'alert-success' : state === 'error' ? 'alert-danger' : 'alert-info');
+        }
+
+        function setBusy(value) {
+            busy = value;
+            createButton.disabled = value || !webauthn.supported || !window.isSecureContext;
+            signInButton.disabled = value || !webauthn.supported || !window.isSecureContext;
+        }
+
+        function post(url, data) {
+            return new Promise(function (resolve, reject) {
+                var request = xhr({
+                    url: url,
+                    method: 'POST',
+                    data: JSON.stringify(data || {}),
+                    rs: { 'Content-type': 'application/json' },
+                    done: function () {
+                        var response = request.responseJSON;
+                        if (response && response.result === 'ok') resolve(response.data || response);
+                        else reject(new Error(response && response.message || 'Ошибка запроса passkey.'));
+                    },
+                    fail: function () {
+                        reject(new Error('Не удалось связаться с сервером passkey.'));
+                    }
+                });
+            });
+        }
+
+        function serializeCredential(credential) {
+            var response = credential.response;
+            var result = {
+                id: credential.id,
+                rawId: bufferToBase64url(credential.rawId),
+                type: credential.type,
+                authenticatorAttachment: credential.authenticatorAttachment,
+                response: {
+                    clientDataJSON: bufferToBase64url(response.clientDataJSON)
+                },
+                clientExtensionResults: credential.getClientExtensionResults()
+            };
+
+            if (response.attestationObject) {
+                result.response.attestationObject = bufferToBase64url(response.attestationObject);
+                if (typeof response.getTransports === 'function') {
+                    result.response.transports = response.getTransports();
+                }
+            } else {
+                result.response.authenticatorData = bufferToBase64url(response.authenticatorData);
+                result.response.signature = bufferToBase64url(response.signature);
+                if (response.userHandle) result.response.userHandle = bufferToBase64url(response.userHandle);
+            }
+
+            return result;
+        }
+
+        function setDashboardCookie(user) {
+            var cookie = 'Xcode=' + btoa(user.hash) + '; path=/app; max-age=86400; SameSite=Lax';
+            if (window.location.protocol === 'https:') cookie += '; Secure';
+            document.cookie = cookie;
+        }
+
+        if (!window.isSecureContext) {
+            setStatus('Passkey доступен только на защищённом сайте (HTTPS) или localhost.', 'error');
+        } else if (!webauthn.supported) {
+            setStatus('Этот браузер не предоставляет WebAuthn API. Откройте демо в современном мобильном браузере.', 'error');
+        } else {
+            setBusy(false);
+            webauthn.platformAvailable().then(function (available) {
+                setStatus(
+                    available
+                        ? 'Устройство поддерживает встроенную проверку. Можно создать passkey или войти.'
+                        : 'Поддержка WebAuthn есть, но встроенный аутентификатор не обнаружен. Можно проверить доступность ключей в системном окне.',
+                    available ? 'success' : 'info'
+                );
+            }).catch(function () {
+                setStatus('Не удалось проверить аутентификатор. Попробуйте продолжить или проверьте настройки браузера.', 'info');
+            });
+        }
+
+        createButton.ui.on('click', function () {
+            if (busy) return;
+            setBusy(true);
+            setStatus('Запрашиваем параметры регистрации…');
+            post('/app/passkey/register/options').then(function (options) {
+                setStatus('Подтвердите создание passkey в системном окне…');
+                return new Promise(function (resolve, reject) {
+                    webauthn.register(null, {
+                        server: true,
+                        publicKey: options,
+                        done: function (info, credential) {
+                            post('/app/passkey/register/verify', {
+                                credential: serializeCredential(credential)
+                            }).then(resolve, reject);
+                        },
+                        fail: reject
+                    });
+                });
+            }).then(function () {
+                setBusy(false);
+                setStatus('Passkey зарегистрирован и проверен сервером.', 'success');
+            }).catch(function (error) {
+                    setBusy(false);
+                    setStatus(error.message || 'Не удалось зарегистрировать passkey.', 'error');
+            });
+        });
+
+        signInButton.ui.on('click', function () {
+            if (busy) return;
+            setBusy(true);
+            setStatus('Запрашиваем параметры входа…');
+            post('/app/passkey/login/options').then(function (options) {
+                setStatus('Подтвердите вход в системном окне…');
+                return new Promise(function (resolve, reject) {
+                    webauthn.authenticate({
+                        server: true,
+                        publicKey: options,
+                        done: function (result, assertion) {
+                            post('/app/passkey/login/verify', {
+                                credential: serializeCredential(assertion)
+                            }).then(resolve, reject);
+                        },
+                        fail: reject
+                    });
+                });
+            }).then(function (user) {
+                setDashboardCookie(user);
+                setBusy(false);
+                setStatus('Вход подтверждён сервером. Открываю dashboard…', 'success');
+                window.setTimeout(function () { window.location.assign('/app'); }, 500);
+            }).catch(function (error) {
+                    setBusy(false);
+                    setStatus(error.message || 'Не удалось выполнить вход.', 'error');
+            });
+        });
+    })();
+    </script>
+</body>
+</html>

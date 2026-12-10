@@ -103,6 +103,28 @@ webauthn.authenticate({
 });
 ```
 
+For server-issued WebAuthn options, pass the complete options object returned
+by the backend and set `server: true`. The module converts base64url binary
+fields before invoking the browser API, does not use or update its local
+credential registry, and calls `done` with the raw browser credential. A
+successful browser prompt is not a successful login until the server verifies
+that response:
+
+```js
+webauthn.authenticate({
+    server: true,
+    publicKey: requestOptionsFromServer,
+    done: function (result, assertion) {
+        // Send assertion to the server and trust only its verification result.
+    },
+    fail: function (err) {}
+});
+```
+
+Server mode emits `webauthn.credential` when the browser returns a credential;
+it deliberately does not emit `webauthn.authenticate` or
+`webauthn.register`, which are reserved for the local demo flow.
+
 ## Локальный реестр устройства
 
 ```js

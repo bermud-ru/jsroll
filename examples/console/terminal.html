@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>jsroll — WebSocket console demo</title>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/twitter-bootstrap/5.3.3/css/bootstrap.min.css" rel="stylesheet">
+    <script src="../../build/jsroll.min.js" charset="UTF-8"></script>
+    <style>
+        body { padding-top: 5rem; padding-bottom: 3rem; }
+        .terminal-screen {
+            display: flex;
+            flex-direction: column;
+            min-height: 20rem;
+            max-height: 55vh;
+            overflow: hidden;
+            background: #101820;
+            color: #e9f1f7;
+            font: 0.95rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        }
+        .terminal-output { flex: 1; min-height: 0; overflow: auto; }
+        .terminal-line { white-space: pre-wrap; overflow-wrap: anywhere; }
+        .terminal-command { color: #8bd5ca; }
+        .terminal-error { color: #ff9a9a; }
+        .terminal-entry { display: flex; align-items: center; gap: .5rem; border-top: 1px solid #495057; padding-top: .65rem; }
+        .terminal-prompt { color: #8bd5ca; white-space: pre; }
+        .terminal-input {
+            flex: 1;
+            min-width: 0;
+            border: 0;
+            outline: 0;
+            background: transparent;
+            color: inherit;
+            font: inherit;
+        }
+        .terminal-input:disabled { opacity: .6; }
+        @media (max-width: 575.98px) {
+            .terminal-entry { gap: .35rem; }
+            .terminal-prompt { max-width: 10ch; overflow: hidden; text-overflow: ellipsis; }
+            .terminal-entry .btn { padding: .2rem .45rem; }
+        }
+    </style>
+</head>
+<body>
+    <nav class="navbar navbar-dark bg-dark fixed-top">
+        <div class="container">
+            <span class="navbar-brand">jsroll</span>
+            <a class="btn btn-outline-light btn-sm" href="../index.html">← ко всем примерам</a>
+        </div>
+    </nav>
+
+    <main class="container">
+        <h1 class="h2">Консоль сервера — WebSocket demo</h1>
+        <p class="text-muted">
+            Интерфейс имитирует терминал на jsroll и получает ответы от PHPSocket по WebSocket.
+        </p>
+        <div class="alert alert-warning">
+            Это безопасная симуляция: профили Bash, sh и PowerShell заданы в примере,
+            не обнаруживаются на сервере и не запускаются. Backend не исполняет введённые команды;
+            он отвечает только фиксированными демо-ответами.
+        </div>
+
+        <section class="card">
+            <div class="card-body">
+                <div class="row g-2 align-items-end mb-3">
+                    <div class="col-sm-5 col-md-4">
+                        <label class="form-label" for="shell-profile">Демо-профиль</label>
+                        <select id="shell-profile" class="form-select" disabled>
+                            <option value="">Подключение…</option>
+                        </select>
+                    </div>
+                    <div class="col-sm">
+                        <span id="status" class="badge text-bg-secondary" role="status" aria-live="polite">Подключение…</span>
+                    </div>
+                    <div class="col-sm-auto">
+                        <button id="connect" class="btn btn-outline-primary" type="button">Подключиться</button>
+                        <button id="disconnect" class="btn btn-outline-secondary" type="button">Отключиться</button>
+                    </div>
+                </div>
+
+                <div id="terminal" class="terminal-screen rounded p-3 mb-3">
+                    <div id="terminal-output" class="terminal-output" role="log" aria-live="polite" aria-relevant="additions"></div>
+                    <form id="command-form" class="terminal-entry">
+                        <span id="prompt" class="terminal-prompt">demo@server:/srv/demo$ </span>
+                        <input id="command" class="terminal-input" type="text" maxlength="80" autocomplete="off" placeholder="Введите демо-команду…" aria-label="Команда терминала" disabled>
+                        <button id="run" class="btn btn-outline-light btn-sm" type="submit" aria-label="Выполнить команду" disabled>↵</button>
+                    </form>
+                </div>
+                <p class="form-text mb-0 mt-2">Enter — выполнить; ↑/↓ — история; Ctrl+L — очистить экран; Ctrl+C — очистить строку. Демо-команды: <code>help</code>, <code>whoami</code>, <code>pwd</code>, <code>date</code>, <code>uname</code>, <code>clear</code>.</p>
+            </div>
+        </section>
+    </main>
+
+    <script>
+    (function () {
+        var SOCKET_PORT = 18004;
+        var socket = null;
+        var status = ui.el('#status');
+        var terminal = ui.el('#terminal-output');
+        var commandInput = ui.el('#command');
+        var profileSelect = ui.el('#shell-profile');
+        var prompt = ui.el('#prompt');
+        var currentPrompt = 'demo@server:/srv/demo$ ';
+        var commandHistory = [];
+        var historyIndex = 0;
+
+        function setStatus(text, state) {
+            status.textContent = text;
+            status.className = 'badge ' + (state === 'success'
+                ? 'text-bg-success'
+                : state === 'error'
+                    ? 'text-bg-danger'
+                    : state === 'active'
+                        ? 'text-bg-primary'
+                        : 'text-bg-secondary');
+        }
+
+        function connected() {
+            return socket && socket.readyState === WebSocket.OPEN;
+        }
+
+        function updateControls() {
+            var isOpen = connected();
+            ui.el('#connect').disabled = !!socket && socket.readyState <= WebSocket.OPEN;
+            ui.el('#disconnect').disabled = !socket || socket.readyState >= WebSocket.CLOSING;
+            profileSelect.disabled = !isOpen;
+            commandInput.disabled = !isOpen || !profileSelect.value;
+            ui.el('#run').disabled = commandInput.disabled;
+        }
+
+        function addLine(text, kind) {
+            var line = document.createElement('div');
+            line.className = 'terminal-line terminal-' + kind;
+            line.textContent = text;
+            terminal.appendChild(line);
+            while (terminal.children.length > 200) terminal.removeChild(terminal.firstElementChild);
+            terminal.scrollTop = terminal.scrollHeight;
+        }
+
+        function runCommand(command) {
+            command = command.trim();
+            if (!command || !send({ type: 'command', command: command })) return;
+
+            addLine(currentPrompt + command, 'command');
+            if (commandHistory[commandHistory.length - 1] !== command) {
+                commandHistory.push(command);
+                if (commandHistory.length > 100) commandHistory.shift();
+            }
+            historyIndex = commandHistory.length;
+            commandInput.value = '';
+            commandInput.focus();
+        }
+
+        function send(payload) {
+            if (!connected()) {
+                setStatus('Нет соединения с PHPSocket.', 'error');
+                return false;
+            }
+            socket.send(JSON.stringify(payload));
+            return true;
+        }
+
+        function handleMessage(raw) {
+            var message;
+            try {
+                message = JSON.parse(raw);
+            } catch (error) {
+                addLine('Некорректный ответ WebSocket.', 'error');
+                return;
+            }
+
+            if (message.type === 'ready') {
+                addLine(message.notice, 'output');
+                profileSelect.textContent = '';
+                Object.keys(message.profiles || {}).forEach(function (profile) {
+                    var option = document.createElement('option');
+                    option.value = profile;
+                    option.textContent = message.profiles[profile];
+                    profileSelect.appendChild(option);
+                });
+                if (profileSelect.options.length) {
+                    profileSelect.value = profileSelect.options[0].value;
+                    send({ type: 'select_profile', profile: profileSelect.value });
+                }
+                updateControls();
+                return;
+            }
+
+            if (message.type === 'profile_selected') {
+                currentPrompt = message.prompt || currentPrompt;
+                prompt.textContent = currentPrompt;
+                addLine('Выбран профиль: ' + message.label, 'output');
+                updateControls();
+                commandInput.focus();
+                return;
+            }
+
+            if (message.type === 'result') {
+                addLine(message.output || '', 'output');
+                return;
+            }
+
+            if (message.type === 'clear') {
+                terminal.textContent = '';
+                return;
+            }
+
+            if (message.type === 'error') {
+                addLine(message.text || 'Ошибка демо-сервера.', 'error');
+                return;
+            }
+
+            addLine('Неизвестный ответ сервера.', 'error');
+        }
+
+        function connect() {
+            if (socket && socket.readyState <= WebSocket.OPEN) return;
+            if (location.protocol !== 'http:' && location.protocol !== 'https:') {
+                setStatus('Откройте страницу через локальный HTTP-сервер.', 'error');
+                return;
+            }
+
+            var scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
+            var current = new WebSocket(scheme + location.hostname + ':' + SOCKET_PORT + '/console');
+            socket = current;
+            setStatus('Подключение к PHPSocket…', 'active');
+            updateControls();
+
+            current.addEventListener('open', function () {
+                if (socket === current) setStatus('WebSocket подключён', 'success');
+            });
+            current.addEventListener('message', function (event) {
+                if (socket === current) handleMessage(event.data);
+            });
+            current.addEventListener('error', function () {
+                if (socket === current) setStatus('Не удалось подключиться к PHPSocket.', 'error');
+            });
+            current.addEventListener('close', function () {
+                if (socket !== current) return;
+                socket = null;
+                setStatus('Соединение закрыто', 'secondary');
+                updateControls();
+            });
+        }
+
+        function disconnect() {
+            if (!socket) return;
+            var current = socket;
+            socket = null;
+            current.close();
+            setStatus('Отключено', 'secondary');
+            updateControls();
+        }
+
+        ui.el('#connect').ui.on('click', connect);
+        ui.el('#disconnect').ui.on('click', disconnect);
+        profileSelect.ui.on('change', function () {
+            if (send({ type: 'select_profile', profile: profileSelect.value })) {
+                updateControls();
+            }
+        });
+        ui.el('#command-form').ui.on('submit', function (event) {
+            event.preventDefault();
+            runCommand(commandInput.value);
+        });
+        commandInput.ui.on('keydown', function (event) {
+            if (event.key === 'ArrowUp' && commandHistory.length) {
+                event.preventDefault();
+                historyIndex = Math.max(0, historyIndex - 1);
+                commandInput.value = commandHistory[historyIndex];
+            } else if (event.key === 'ArrowDown' && commandHistory.length) {
+                event.preventDefault();
+                historyIndex = Math.min(commandHistory.length, historyIndex + 1);
+                commandInput.value = commandHistory[historyIndex] || '';
+            } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'l') {
+                event.preventDefault();
+                runCommand('clear');
+            } else if (event.ctrlKey && event.key.toLowerCase() === 'c') {
+                event.preventDefault();
+                commandInput.value = '';
+                addLine(currentPrompt + '^C', 'command');
+            }
+        });
+        window.addEventListener('pagehide', disconnect);
+
+        connect();
+    })();
+    </script>
+</body>
+</html>

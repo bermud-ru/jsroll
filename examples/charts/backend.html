@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>jsroll — графики из backend</title>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/twitter-bootstrap/5.3.3/css/bootstrap.min.css" rel="stylesheet">
+    <script src="../../build/jsroll.min.js" charset="UTF-8"></script>
+    <script src="../../build/jsroll.svg.min.js" charset="UTF-8"></script>
+    <script src="../../build/jsroll.image.min.js" charset="UTF-8"></script>
+    <style>
+        body { padding-top: 5rem; padding-bottom: 3rem; }
+        .chart-card { margin-bottom: 1.5rem; }
+        svg.chart, canvas.chart {
+            display: block;
+            width: 100%;
+            height: auto;
+            background: #fff;
+            border: 1px solid #e9ecef;
+            border-radius: .375rem;
+        }
+        .big-value { font-size: 1.7rem; font-weight: 700; }
+        .radar-legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem; }
+        .radar-value { display: flex; justify-content: space-between; border-bottom: 1px solid #e9ecef; }
+        @media (max-width: 575.98px) {
+            .radar-legend { grid-template-columns: 1fr; }
+        }
+    </style>
+</head>
+<body>
+    <nav class="navbar navbar-dark bg-dark fixed-top">
+        <div class="container">
+            <span class="navbar-brand">jsroll</span>
+            <a class="btn btn-outline-light btn-sm" href="../index.html">← ко всем примерам</a>
+        </div>
+    </nav>
+
+    <main class="container">
+        <h1 class="h2">Живые графики из backend</h1>
+        <p class="text-muted">
+            Один демонстрационный поток данных обновляет SVG-график и <code>canvas</code>
+            одновременно: REST polling или отдельный PHPSocket WebSocket-поток.
+            Значения генерируются на сервере и не читаются из таблиц приложения.
+        </p>
+
+        <div class="alert alert-info">
+            Откройте страницу на origin dashboard-web по HTTPS (или localhost).
+            REST endpoint: <code>GET /app/charts/demo/snapshot</code>.
+            Инструкция для WebSocket-режима:
+            <a href="../../../phpsocket-master/README.md#live-chart-stream-example">запуск PHPSocket</a>.
+        </div>
+
+        <section class="card chart-card">
+            <div class="card-body">
+                <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+                    <button id="rest-mode" class="btn btn-primary" type="button">PHPRest polling</button>
+                    <button id="socket-mode" class="btn btn-outline-primary" type="button">PHPSocket stream</button>
+                    <button id="stop-mode" class="btn btn-outline-secondary" type="button">Остановить</button>
+                    <span id="status" class="badge text-bg-secondary" role="status" aria-live="polite">Ожидание запуска</span>
+                </div>
+                <div class="row align-items-end">
+                    <div class="col-sm">
+                        <div id="current-value" class="big-value">—</div>
+                        <div class="text-muted">синтетический показатель, 0–100</div>
+                    </div>
+                    <div class="col-sm text-sm-end">
+                        <span class="text-muted">Последнее измерение: </span>
+                        <time id="sample-time">—</time>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="card chart-card">
+            <div class="card-body">
+                <h2 class="h5">Временной ряд</h2>
+                <p class="text-muted small">Один массив серверных измерений отображается векторно и растрово.</p>
+                <div class="row g-3">
+                    <div class="col-lg-6">
+                        <h3 class="h6">SVG — <code>SvgCanvas</code></h3>
+                        <svg id="line-svg" class="chart" viewBox="0 0 640 220" role="img" aria-label="SVG график измерений"></svg>
+                    </div>
+                    <div class="col-lg-6">
+                        <h3 class="h6">Canvas — <code>RasterCanvas</code></h3>
+                        <canvas id="line-raster" class="chart" width="640" height="220" role="img" aria-label="Растровый график измерений"></canvas>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="card chart-card">
+            <div class="card-body">
+                <h2 class="h5">Паутинка показателей</h2>
+                <p class="text-muted small">Те же backend-значения обновляют SVG- и растровый radar chart.</p>
+                <div class="row g-3 align-items-center">
+                    <div class="col-lg-5">
+                        <svg id="radar-svg" class="chart" viewBox="0 0 360 360" role="img" aria-label="SVG паутинка показателей"></svg>
+                    </div>
+                    <div class="col-lg-5">
+                        <canvas id="radar-raster" class="chart" width="360" height="360" role="img" aria-label="Растровая паутинка показателей"></canvas>
+                    </div>
+                    <div class="col-lg-2">
+                        <div id="radar-legend" class="radar-legend" aria-live="polite"></div>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <script>
+    (function () {
+        var API_URL = '/app/charts/demo/snapshot';
+        var SOCKET_PORT = 18002;
+        var WIDTH = 640, HEIGHT = 220, PADDING = 30, HISTORY_SIZE = 24;
+        var RADAR_CENTER = 180, RADAR_RADIUS = 132;
+        var svgLineChart = new SvgCanvas('#line-svg', { viewBox: '0 0 ' + WIDTH + ' ' + HEIGHT });
+        var rasterLineChart = new RasterCanvas('#line-raster', { width: WIDTH, height: HEIGHT });
+        var svgRadarChart = new SvgCanvas('#radar-svg', { viewBox: '0 0 360 360' });
+        var rasterRadarChart = new RasterCanvas('#radar-raster', { width: 360, height: 360 });
+        var svgLine, rasterLine, svgLineDots = [], rasterLineDots = [];
+        var svgRadar, rasterRadar, svgRadarDots = [], rasterRadarDots = [];
+        var previousLine = new Array(HISTORY_SIZE).fill(50);
+        var previousRadar = null;
+        var radarLabels = null;
+        var pollTimer = null, socket = null, generation = 0;
+        var status = ui.el('#status');
+
+        function setStatus(message, state) {
+            status.textContent = message;
+            status.className = 'badge ' + (state === 'success'
+                ? 'text-bg-success'
+                : state === 'error'
+                    ? 'text-bg-danger'
+                    : state === 'active'
+                        ? 'text-bg-primary'
+                        : 'text-bg-secondary');
+        }
+
+        function lineX(index) {
+            return PADDING + index * (WIDTH - PADDING * 2) / (HISTORY_SIZE - 1);
+        }
+
+        function lineY(value) {
+            return HEIGHT - PADDING - value / 100 * (HEIGHT - PADDING * 2);
+        }
+
+        function drawLineGrid(chart, raster) {
+            [0, 25, 50, 75, 100].forEach(function (value) {
+                var y = lineY(value);
+                if (raster) {
+                    chart.line({ x1: PADDING, y1: y, x2: WIDTH - PADDING, y2: y, stroke: '#e9ecef', 'stroke-width': 1 });
+                    chart.text({ x: PADDING - 6, y: y, align: 'right', baseline: 'middle', fill: '#6c757d', font: '11px sans-serif' }, String(value));
+                } else {
+                    chart.line({ x1: PADDING, y1: y, x2: WIDTH - PADDING, y2: y, stroke: '#e9ecef', 'stroke-width': 1 });
+                    chart.text({ x: PADDING - 6, y: y + 4, 'text-anchor': 'end', class: 'axis-label' }, String(value));
+                }
+            });
+        }
+
+        drawLineGrid(svgLineChart, false);
+        drawLineGrid(rasterLineChart, true);
+
+        function linePoints(values) {
+            return values.map(function (value, index) { return [lineX(index), lineY(value)]; });
+        }
+
+        function svgPoints(points) {
+            return points.map(function (point) { return point[0].toFixed(2) + ',' + point[1].toFixed(2); }).join(' ');
+        }
+
+        function tweenSvgPoints(shape, from, to, duration) {
+            var startedAt = null;
+            function frame(timestamp) {
+                if (startedAt === null) startedAt = timestamp;
+                var progress = Math.min(1, (timestamp - startedAt) / duration);
+                var eased = svgEasing.easeInOut(progress);
+                var points = from.map(function (point, index) {
+                    return [
+                        point[0] + (to[index][0] - point[0]) * eased,
+                        point[1] + (to[index][1] - point[1]) * eased,
+                    ];
+                });
+                shape.svg.attr('points', svgPoints(points));
+                if (progress < 1) requestAnimationFrame(frame);
+            }
+            requestAnimationFrame(frame);
+        }
+
+        function setLine(values, animate) {
+            var target = linePoints(values);
+            if (animate) {
+                tweenSvgPoints(svgLine, linePoints(previousLine), target, 600);
+                svgLineDots.forEach(function (dot, index) {
+                    dot.svg.animate({ cy: target[index][1] }, 600, { easing: svgEasing.easeInOut });
+                });
+                rasterLine.raster.animate({ points: target }, 600, { easing: imageEasing.easeInOut });
+                rasterLineDots.forEach(function (dot, index) {
+                    dot.raster.animate({ cy: target[index][1] }, 600, { easing: imageEasing.easeInOut });
+                });
+            } else {
+                svgLine.svg.attr('points', svgPoints(target));
+                rasterLine.raster.attr('points', target);
+                svgLineDots.forEach(function (dot, index) { dot.svg.attr('cy', target[index][1]); });
+                rasterLineDots.forEach(function (dot, index) { dot.raster.attr('cy', target[index][1]); });
+            }
+            previousLine = values.slice();
+        }
+
+        var initialPoints = linePoints(previousLine);
+        svgLine = svgLineChart.polyline({ points: svgPoints(initialPoints), fill: 'none', stroke: '#0d6efd', 'stroke-width': 2 });
+        rasterLine = rasterLineChart.polyline({ points: initialPoints, fill: 'none', stroke: '#0d6efd', 'stroke-width': 2 });
+        initialPoints.forEach(function (point) {
+            svgLineDots.push(svgLineChart.circle({ cx: point[0], cy: point[1], r: 2.5, fill: '#0d6efd' }));
+            rasterLineDots.push(rasterLineChart.circle({ cx: point[0], cy: point[1], r: 2.5, fill: '#0d6efd' }));
+        });
+
+        function radarPoint(index, ratio, count) {
+            var angle = Math.PI * 2 * index / count - Math.PI / 2;
+            return [
+                RADAR_CENTER + Math.cos(angle) * RADAR_RADIUS * ratio,
+                RADAR_CENTER + Math.sin(angle) * RADAR_RADIUS * ratio,
+            ];
+        }
+
+        function radarPoints(values) {
+            return values.map(function (value, index) {
+                return radarPoint(index, value / 100, values.length);
+            });
+        }
+
+        function setupRadar(labels) {
+            radarLabels = labels.slice();
+            [0.25, 0.5, 0.75, 1].forEach(function (level) {
+                var ring = labels.map(function (_, index) { return radarPoint(index, level, labels.length); });
+                svgRadarChart.polygon({ points: svgPoints(ring), fill: 'none', stroke: '#dee2e6', 'stroke-width': 1 });
+                rasterRadarChart.polygon({ points: ring, fill: 'none', stroke: '#dee2e6', 'stroke-width': 1 });
+            });
+            labels.forEach(function (label, index) {
+                var endpoint = radarPoint(index, 1, labels.length);
+                var labelPoint = radarPoint(index, 1.17, labels.length);
+                svgRadarChart.line({ x1: RADAR_CENTER, y1: RADAR_CENTER, x2: endpoint[0], y2: endpoint[1], stroke: '#dee2e6', 'stroke-width': 1 });
+                rasterRadarChart.line({ x1: RADAR_CENTER, y1: RADAR_CENTER, x2: endpoint[0], y2: endpoint[1], stroke: '#dee2e6', 'stroke-width': 1 });
+                svgRadarChart.text({ x: labelPoint[0], y: labelPoint[1] + 4, 'text-anchor': 'middle', class: 'axis-label' }, label);
+                rasterRadarChart.text({ x: labelPoint[0], y: labelPoint[1], align: 'center', baseline: 'middle', fill: '#6c757d', font: '11px sans-serif' }, label);
+            });
+
+            var centerPoints = labels.map(function (_, index) { return radarPoint(index, 0, labels.length); });
+            svgRadar = svgRadarChart.polygon({ points: svgPoints(centerPoints), fill: 'rgba(13,110,253,.22)', stroke: '#0d6efd', 'stroke-width': 2 });
+            rasterRadar = rasterRadarChart.polygon({ points: centerPoints, fill: 'rgba(13,110,253,.22)', stroke: '#0d6efd', 'stroke-width': 2 });
+            centerPoints.forEach(function (point) {
+                svgRadarDots.push(svgRadarChart.circle({ cx: point[0], cy: point[1], r: 3, fill: '#0d6efd' }));
+                rasterRadarDots.push(rasterRadarChart.circle({ cx: point[0], cy: point[1], r: 3, fill: '#0d6efd' }));
+            });
+            previousRadar = new Array(labels.length).fill(0);
+        }
+
+        function setRadar(values, animate) {
+            if (!radarLabels) setupRadar(values.map(function (item) { return item.label; }));
+            var numbers = values.map(function (item) { return item.value; });
+            var target = radarPoints(numbers);
+            if (animate) {
+                tweenSvgPoints(svgRadar, radarPoints(previousRadar), target, 600);
+                rasterRadar.raster.animate({ points: target }, 600, { easing: imageEasing.easeInOut });
+                svgRadarDots.forEach(function (dot, index) {
+                    dot.svg.animate({ cx: target[index][0], cy: target[index][1] }, 600, { easing: svgEasing.easeInOut });
+                });
+                rasterRadarDots.forEach(function (dot, index) {
+                    dot.raster.animate({ cx: target[index][0], cy: target[index][1] }, 600, { easing: imageEasing.easeInOut });
+                });
+            } else {
+                svgRadar.svg.attr('points', svgPoints(target));
+                rasterRadar.raster.attr('points', target);
+                svgRadarDots.forEach(function (dot, index) { dot.svg.attr({ cx: target[index][0], cy: target[index][1] }); });
+                rasterRadarDots.forEach(function (dot, index) { dot.raster.attr({ cx: target[index][0], cy: target[index][1] }); });
+            }
+            previousRadar = numbers.slice();
+            var legend = ui.el('#radar-legend');
+            legend.textContent = '';
+            values.forEach(function (item) {
+                var row = document.createElement('div');
+                row.className = 'radar-value small';
+                var label = document.createElement('span');
+                label.textContent = item.label;
+                var value = document.createElement('strong');
+                value.textContent = item.value.toFixed(1);
+                row.appendChild(label);
+                row.appendChild(value);
+                legend.appendChild(row);
+            });
+        }
+
+        function applySnapshot(snapshot, animate) {
+            if (!snapshot || !Array.isArray(snapshot.history) || snapshot.history.length !== HISTORY_SIZE
+                || !Array.isArray(snapshot.radar) || snapshot.radar.length < 3 || snapshot.radar.length > 12
+                || typeof snapshot.timestamp !== 'number' || !Number.isFinite(snapshot.timestamp)) {
+                throw new TypeError('Backend вернул данные графика неверного формата.');
+            }
+            var history = snapshot.history.map(function (point) {
+                var value = Number(point.value);
+                if (!Number.isFinite(value) || value < 0 || value > 100) {
+                    throw new TypeError('Backend вернул некорректное значение временного ряда.');
+                }
+                return value;
+            });
+            var labels = snapshot.radar.map(function (item) { return item.label; });
+            if (labels.some(function (label) { return typeof label !== 'string'; })
+                || (radarLabels && labels.some(function (label, index) { return label !== radarLabels[index]; }))) {
+                throw new TypeError('Backend изменил структуру показателей паутинки.');
+            }
+            snapshot.radar.forEach(function (item) {
+                var value = Number(item.value);
+                if (!Number.isFinite(value) || value < 0 || value > 100) {
+                    throw new TypeError('Backend вернул некорректное значение паутинки.');
+                }
+                item.value = value;
+            });
+
+            setLine(history, animate);
+            setRadar(snapshot.radar, animate);
+            ui.el('#current-value').textContent = history[history.length - 1].toFixed(1);
+            ui.el('#sample-time').textContent = new Date(Number(snapshot.timestamp) * 1000).toLocaleTimeString();
+        }
+
+        function stopTransport() {
+            generation++;
+            if (pollTimer) {
+                clearInterval(pollTimer);
+                pollTimer = null;
+            }
+            if (socket) {
+                var previousSocket = socket;
+                socket = null;
+                previousSocket.onopen = previousSocket.onmessage = previousSocket.onerror = previousSocket.onclose = null;
+                previousSocket.close();
+            }
+            return generation;
+        }
+
+        function requestSnapshot() {
+            return new Promise(function (resolve, reject) {
+                var request = xhr({
+                    url: API_URL,
+                    method: 'GET',
+                    done: function () {
+                        var response = request.responseJSON;
+                        if (response && response.result === 'ok' && response.data) resolve(response.data);
+                        else reject(new Error(response && response.message || 'REST endpoint вернул ошибку.'));
+                    },
+                    fail: function () {
+                        reject(new Error('Не удалось получить данные от PHPRest.'));
+                    },
+                });
+            });
+        }
+
+        function startRest() {
+            var currentGeneration = stopTransport();
+            var inFlight = false;
+            function poll() {
+                if (inFlight || currentGeneration !== generation) return;
+                inFlight = true;
+                requestSnapshot().then(function (snapshot) {
+                    if (currentGeneration !== generation) return;
+                    applySnapshot(snapshot, true);
+                    setStatus('PHPRest: поток обновляется', 'success');
+                }).catch(function (error) {
+                    if (currentGeneration === generation) setStatus(error.message, 'error');
+                }).then(function () {
+                    inFlight = false;
+                });
+            }
+            setStatus('Подключение к PHPRest…', 'active');
+            poll();
+            pollTimer = setInterval(poll, 1000);
+        }
+
+        function startSocket() {
+            if (location.protocol !== 'https:' && location.hostname !== 'localhost') {
+                setStatus('Откройте страницу с origin dashboard-web через HTTPS (или localhost).', 'error');
+                return;
+            }
+            var currentGeneration = stopTransport();
+            var scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
+            socket = new WebSocket(scheme + location.hostname + ':' + SOCKET_PORT + '/charts');
+            setStatus('Подключение к PHPSocket…', 'active');
+            socket.addEventListener('open', function () {
+                if (currentGeneration === generation) setStatus('PHPSocket: поток подключён', 'success');
+            });
+            socket.addEventListener('message', function (event) {
+                if (currentGeneration !== generation) return;
+                try {
+                    var message = JSON.parse(event.data);
+                    if (message.result !== 'ok' || !message.data) throw new Error('PHPSocket прислал неверный формат данных.');
+                    applySnapshot(message.data, true);
+                } catch (error) {
+                    setStatus(error.message || 'Не удалось прочитать сообщение PHPSocket.', 'error');
+                }
+            });
+            socket.addEventListener('error', function () {
+                if (currentGeneration === generation) setStatus('Не удалось подключиться к PHPSocket.', 'error');
+            });
+            socket.addEventListener('close', function () {
+                if (currentGeneration === generation) setStatus('Поток PHPSocket закрыт.', 'secondary');
+            });
+        }
+
+        ui.el('#rest-mode').ui.on('click', startRest);
+        ui.el('#socket-mode').ui.on('click', startSocket);
+        ui.el('#stop-mode').ui.on('click', function () {
+            stopTransport();
+            setStatus('Поток остановлен', 'secondary');
+        });
+        window.addEventListener('pagehide', stopTransport);
+
+        if (location.protocol === 'https:' || location.hostname === 'localhost') startRest();
+        else setStatus('Откройте страницу с origin dashboard-web через HTTPS (или localhost).', 'error');
+    })();
+    </script>
+</body>
+</html>

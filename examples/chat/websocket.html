@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>jsroll — WebSocket чат</title>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/twitter-bootstrap/5.3.3/css/bootstrap.min.css" rel="stylesheet">
+    <script src="../../build/jsroll.min.js" charset="UTF-8"></script>
+    <style>
+        body { padding-top: 5rem; padding-bottom: 3rem; }
+        .chat-log { height: min(60vh, 32rem); overflow-y: auto; }
+        .chat-log ul:empty::before { content: "Сообщений пока нет"; color: #6c757d; }
+    </style>
+</head>
+<body>
+    <nav class="navbar navbar-dark bg-dark fixed-top">
+        <div class="container">
+            <span class="navbar-brand">jsroll</span>
+            <a class="btn btn-outline-light btn-sm" href="../index.html">← ко всем примерам</a>
+        </div>
+    </nav>
+
+    <main class="container">
+        <h1 class="h2">Простой WebSocket чат</h1>
+        <p class="text-muted">
+            Сообщения рассылаются PHPSocket всем подключённым клиентам.
+            Можно открыть эту страницу в нескольких вкладках и подключить Python CLI.
+        </p>
+        <div class="alert alert-info">
+            Для Docker-демо откройте страницу через <code>http://localhost:8080</code>.
+            Чат работает в памяти процесса: история не сохраняется.
+        </div>
+
+        <section class="card">
+            <div class="card-body">
+                <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+                    <span id="status" class="badge text-bg-secondary" role="status" aria-live="polite">Подключение…</span>
+                    <button id="connect" class="btn btn-outline-primary btn-sm" type="button">Подключиться</button>
+                    <button id="disconnect" class="btn btn-outline-secondary btn-sm" type="button">Отключиться</button>
+                </div>
+                <div id="chat-log" class="chat-log border rounded p-2 mb-3" role="log" aria-live="polite" aria-relevant="additions">
+                    <ul id="messages" class="list-group list-group-flush"></ul>
+                </div>
+                <form id="chat-form" class="row g-2">
+                    <div class="col-sm-3">
+                        <label class="form-label" for="nickname">Имя</label>
+                        <input id="nickname" class="form-control" type="text" maxlength="24" value="Гость" autocomplete="nickname">
+                    </div>
+                    <div class="col-sm">
+                        <label class="form-label" for="message">Сообщение</label>
+                        <input id="message" class="form-control" type="text" maxlength="1000" autocomplete="off" placeholder="Напишите сообщение">
+                    </div>
+                    <div class="col-sm-auto d-flex align-items-end">
+                        <button id="send" class="btn btn-primary" type="submit">Отправить</button>
+                    </div>
+                </form>
+            </div>
+        </section>
+    </main>
+
+    <script>
+    (function () {
+        var SOCKET_PORT = 18003;
+        var socket = null;
+        var status = ui.el('#status');
+        var messages = ui.el('#messages');
+        var messageInput = ui.el('#message');
+
+        function setStatus(text, state) {
+            status.textContent = text;
+            status.className = 'badge ' + (state === 'success'
+                ? 'text-bg-success'
+                : state === 'error'
+                    ? 'text-bg-danger'
+                    : state === 'active'
+                        ? 'text-bg-primary'
+                        : 'text-bg-secondary');
+        }
+
+        function isConnected() {
+            return socket && socket.readyState === WebSocket.OPEN;
+        }
+
+        function updateControls() {
+            ui.el('#connect').disabled = !!socket && socket.readyState <= WebSocket.OPEN;
+            ui.el('#disconnect').disabled = !socket || socket.readyState >= WebSocket.CLOSING;
+            ui.el('#send').disabled = !isConnected();
+        }
+
+        function appendEvent(event) {
+            var item = document.createElement('li');
+            item.className = 'list-group-item';
+
+            if (event.type === 'message') {
+                var heading = document.createElement('div');
+                heading.className = 'small text-muted';
+                heading.textContent = (event.time || '') + ' · ' + (event.nickname || 'Гость');
+                var text = document.createElement('div');
+                text.textContent = event.text || '';
+                item.appendChild(heading);
+                item.appendChild(text);
+            } else {
+                item.classList.add(event.type === 'error' ? 'text-danger' : 'text-muted', 'small');
+                item.textContent = event.text || 'Чат готов';
+            }
+
+            messages.appendChild(item);
+            while (messages.children.length > 200) messages.removeChild(messages.firstElementChild);
+            var log = ui.el('#chat-log');
+            log.scrollTop = log.scrollHeight;
+        }
+
+        function send(payload) {
+            if (!isConnected()) {
+                setStatus('Нет соединения с PHPSocket.', 'error');
+                return false;
+            }
+            socket.send(JSON.stringify(payload));
+            return true;
+        }
+
+        function connect() {
+            if (socket && socket.readyState <= WebSocket.OPEN) return;
+            if (location.protocol !== 'http:' && location.protocol !== 'https:') {
+                setStatus('Откройте страницу через http://localhost:8080.', 'error');
+                return;
+            }
+
+            var scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
+            var current = new WebSocket(scheme + location.hostname + ':' + SOCKET_PORT + '/chat');
+            socket = current;
+            setStatus('Подключение к PHPSocket…', 'active');
+            updateControls();
+
+            current.addEventListener('open', function () {
+                if (socket !== current) return;
+                setStatus('Подключено к PHPSocket', 'success');
+                send({ type: 'join', name: ui.el('#nickname').value });
+                updateControls();
+                messageInput.focus();
+            });
+            current.addEventListener('message', function (event) {
+                if (socket !== current) return;
+                try {
+                    var message = JSON.parse(event.data);
+                    if (message.type === 'ready') return;
+                    appendEvent(message);
+                } catch (error) {
+                    setStatus('Не удалось прочитать сообщение сервера.', 'error');
+                }
+            });
+            current.addEventListener('error', function () {
+                if (socket === current) setStatus('Не удалось подключиться к PHPSocket.', 'error');
+            });
+            current.addEventListener('close', function () {
+                if (socket !== current) return;
+                socket = null;
+                setStatus('Соединение закрыто', 'secondary');
+                updateControls();
+            });
+        }
+
+        function disconnect() {
+            if (!socket) return;
+            var current = socket;
+            socket = null;
+            current.close();
+            setStatus('Отключено', 'secondary');
+            updateControls();
+        }
+
+        function sendMessage() {
+            var text = messageInput.value.trim();
+            if (!text) return;
+            if (send({ type: 'message', text: text })) {
+                messageInput.value = '';
+                messageInput.focus();
+            }
+        }
+
+        ui.el('#connect').ui.on('click', connect);
+        ui.el('#disconnect').ui.on('click', disconnect);
+        ui.el('#chat-form').ui.on('submit', function (event) {
+            event.preventDefault();
+            sendMessage();
+        });
+        window.addEventListener('pagehide', disconnect);
+
+        connect();
+    })();
+    </script>
+</body>
+</html>

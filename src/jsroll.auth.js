@@ -63,6 +63,31 @@
         return bytes.buffer;
     };
 
+    var serverPublicKeyOptions = function (options, creation) {
+        if (!options || typeof options !== 'object' || typeof options.challenge !== 'string') {
+            throw new TypeError('Server WebAuthn options must include a base64url challenge.');
+        }
+
+        var result = Object.assign({}, options);
+        result.challenge = base64urlToBuffer(options.challenge);
+
+        if (creation) {
+            if (!options.user || typeof options.user.id !== 'string') {
+                throw new TypeError('Server registration options must include a base64url user.id.');
+            }
+            result.user = Object.assign({}, options.user, { id: base64urlToBuffer(options.user.id) });
+            result.excludeCredentials = (options.excludeCredentials || []).map(function (credential) {
+                return Object.assign({}, credential, { id: base64urlToBuffer(credential.id) });
+            });
+        } else {
+            result.allowCredentials = (options.allowCredentials || []).map(function (credential) {
+                return Object.assign({}, credential, { id: base64urlToBuffer(credential.id) });
+            });
+        }
+
+        return result;
+    };
+
     /**
      * Случайные байты для challenge. ⚠ Только для демо без сервера —
      * см. предупреждение о безопасности в шапке файла.
@@ -190,47 +215,63 @@
         register: function (user, opt) {
             var $ = this;
             opt = opt || {};
+            var serverMode = opt.server === true;
             if (!$.supported) return $._bail(opt, 'WebAuthn не поддерживается этим браузером.');
-            if (!user || !user.id) return $._bail(opt, 'register(): не задан user.id.');
+            if (!serverMode && (!user || !user.id)) return $._bail(opt, 'register(): не задан user.id.');
+            user = user || {};
 
-            var exclude = opt.excludeExisting === false ? [] : $.credentials(user.id).map(function (c) {
-                return { id: base64urlToBuffer(c.id), type: 'public-key' };
-            });
+            var userId = user.id || null;
+            var publicKey;
+            try {
+                if (serverMode) {
+                    publicKey = serverPublicKeyOptions(opt.publicKey, true);
+                } else {
+                    var exclude = opt.excludeExisting === false ? [] : $.credentials(user.id).map(function (c) {
+                        return { id: base64urlToBuffer(c.id), type: 'public-key' };
+                    });
 
-            var rp = { name: $.rpName };
-            if ($.rpId) rp.id = $.rpId; // не задан -> браузер сам подставит текущий эффективный домен
+                    var rp = { name: $.rpName };
+                    if ($.rpId) rp.id = $.rpId; // не задан -> браузер сам подставит текущий эффективный домен
 
-            g.navigator.credentials.create({
-                publicKey: {
-                    rp: rp,
-                    user: {
-                        id: new TextEncoder().encode(String(user.id)),
-                        name: user.name || String(user.id),
-                        displayName: user.displayName || user.name || String(user.id)
-                    },
-                    challenge: opt.challenge || randomBuffer(32), // ⚠ DEMO — в проде challenge с сервера, см. шапку файла
-                    pubKeyCredParams: [ { type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 } ],
-                    authenticatorSelection: {
-                        authenticatorAttachment: $.authenticatorAttachment,
-                        userVerification: $.userVerification,
-                        residentKey: 'preferred'
-                    },
-                    excludeCredentials: exclude,
-                    attestation: $.attestation,
-                    timeout: $.timeout
+                    publicKey = {
+                        rp: rp,
+                        user: {
+                            id: new TextEncoder().encode(String(user.id)),
+                            name: user.name || String(user.id),
+                            displayName: user.displayName || user.name || String(user.id)
+                        },
+                        challenge: opt.challenge || randomBuffer(32), // ⚠ DEMO — в проде challenge с сервера, см. шапку файла
+                        pubKeyCredParams: [ { type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 } ],
+                        authenticatorSelection: {
+                            authenticatorAttachment: $.authenticatorAttachment,
+                            userVerification: $.userVerification,
+                            residentKey: 'preferred'
+                        },
+                        excludeCredentials: exclude,
+                        attestation: $.attestation,
+                        timeout: $.timeout
+                    };
                 }
-            }).then(function (credential) {
+            } catch (err) {
+                return $._bail(opt, err.message);
+            }
+
+            g.navigator.credentials.create({ publicKey: publicKey }).then(function (credential) {
                 var info = {
                     id: bufferToBase64url(credential.rawId),
                     name: user.name || null,
                     displayName: user.displayName || null,
                     created: utcISOString()
                 };
-                $._remember(user.id, info);
-                $.dispatchEvent(new ce('webauthn.register', { detail: { userId: user.id, credential: info } }));
+                if (!serverMode) {
+                    $._remember(user.id, info);
+                    $.dispatchEvent(new ce('webauthn.register', { detail: { userId: user.id, credential: info } }));
+                } else {
+                    $.dispatchEvent(new ce('webauthn.credential', { detail: { action: 'register', credentialId: info.id } }));
+                }
                 if (typeof opt.done === 'function') opt.done.call($, info, credential);
             }).catch(function (err) {
-                $.dispatchEvent(new ce('webauthn.error', { detail: { action: 'register', userId: user.id, error: err } }));
+                $.dispatchEvent(new ce('webauthn.error', { detail: { action: 'register', userId: userId, error: err } }));
                 if (typeof opt.fail === 'function') opt.fail.call($, err);
             });
         },
@@ -244,25 +285,39 @@
         authenticate: function (opt) {
             var $ = this;
             opt = opt || {};
+            var serverMode = opt.server === true;
             if (!$.supported) return $._bail(opt, 'WebAuthn не поддерживается этим браузером.');
 
-            var allow = opt.userId ? $.credentials(opt.userId).map(function (c) {
-                return { id: base64urlToBuffer(c.id), type: 'public-key' };
-            }) : [];
-            if (opt.userId && !allow.length) return $._bail(opt, 'Для пользователя "' + opt.userId + '" на этом устройстве нет сохранённых ключей.');
+            var publicKey;
+            try {
+                if (serverMode) {
+                    publicKey = serverPublicKeyOptions(opt.publicKey, false);
+                } else {
+                    var allow = opt.userId ? $.credentials(opt.userId).map(function (c) {
+                        return { id: base64urlToBuffer(c.id), type: 'public-key' };
+                    }) : [];
+                    if (opt.userId && !allow.length) return $._bail(opt, 'Для пользователя "' + opt.userId + '" на этом устройстве нет сохранённых ключей.');
 
-            var publicKey = {
-                challenge: opt.challenge || randomBuffer(32), // ⚠ DEMO — в проде challenge с сервера
-                allowCredentials: allow,
-                userVerification: $.userVerification,
-                timeout: $.timeout
-            };
-            if ($.rpId) publicKey.rpId = $.rpId; // не задан -> браузер сам подставит текущий эффективный домен
+                    publicKey = {
+                        challenge: opt.challenge || randomBuffer(32), // ⚠ DEMO — в проде challenge с сервера
+                        allowCredentials: allow,
+                        userVerification: $.userVerification,
+                        timeout: $.timeout
+                    };
+                    if ($.rpId) publicKey.rpId = $.rpId; // не задан -> браузер сам подставит текущий эффективный домен
+                }
+            } catch (err) {
+                return $._bail(opt, err.message);
+            }
 
             g.navigator.credentials.get({ publicKey: publicKey }).then(function (assertion) {
                 var id = bufferToBase64url(assertion.rawId);
-                var userId = opt.userId || $._findUserByCredential(id);
-                $.dispatchEvent(new ce('webauthn.authenticate', { detail: { userId: userId, credentialId: id } }));
+                var userId = opt.userId || (serverMode ? null : $._findUserByCredential(id));
+                if (!serverMode) {
+                    $.dispatchEvent(new ce('webauthn.authenticate', { detail: { userId: userId, credentialId: id } }));
+                } else {
+                    $.dispatchEvent(new ce('webauthn.credential', { detail: { action: 'authenticate', credentialId: id } }));
+                }
                 if (typeof opt.done === 'function') opt.done.call($, { userId: userId, credentialId: id }, assertion);
             }).catch(function (err) {
                 $.dispatchEvent(new ce('webauthn.error', { detail: { action: 'authenticate', userId: opt.userId || null, error: err } }));
