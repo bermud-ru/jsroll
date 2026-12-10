@@ -29,13 +29,19 @@
 var IDBmodel = function (tables, primaryKey, schema, launch, opt) {
     return Object.merge({
         __processing__:[],
+        __running__:false,
+        // Чтение processing = «текущая задача завершена, запусти следующую» (так вызывают задачи при завершении).
+        // Раньше задача удалялась из очереди ДО выполнения, и очередь выглядела пустой, пока задача (запрос IndexedDB)
+        // ещё шла: вторая задача стартовала параллельно с первой. Теперь учитывается флаг __running__.
         get processing() {
             var fn = this.__processing__.length ? this.__processing__.shift() : false;
-            return fn ? fn.call(this) : false;
+            this.__running__ = !!fn;
+            if (!fn) return false;
+            try { return fn.call(this); } catch (e) { this.__running__ = false; throw e; }
         },
         set processing(fn) {
             this.__processing__.push(fn);
-            if (this.__processing__.length === 1) return this.processing;
+            if (!this.__running__) return this.processing;
         },
         get name() { return this.tables[0]; },
         tables: typeof tables === 'string' ? [tables] : tables,

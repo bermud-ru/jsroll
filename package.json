@@ -1,0 +1,14 @@
+{
+  "name": "jsroll-tests",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Regression test suite for jsroll (see test/README.md and AUDIT.md)",
+  "scripts": {
+    "test": "node --test $(find test -name '*.spec.js')",
+    "test:jsdom": "JSROLL_TEST_ENGINE=jsdom node --test $(find test -name '*.spec.js')"
+  },
+  "devDependencies": {
+    "playwright": "^1.44.0",
+    "jsdom": "^24.0.0"
+  }
+}

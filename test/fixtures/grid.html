@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>jsroll test fixture — grid</title></head>
+<body>
+<div id="host"></div>
+
+<!-- Real, unminified sources — same files documented in README.md's <script> order. -->
+<script src="../../src/jsroll.js"></script>
+<script src="../../src/jsroll.ui.js"></script>
+<script src="../../src/jsroll.ui.grid.js"></script>
+
+<script>
+/**
+ * Test helpers exposed on window so the Playwright driver (test/support/browser.js)
+ * can call them with page.evaluate(). These build a table exactly like the shipped
+ * examples/grid/index.html (first column = non-editable row label, grid() wires
+ * every other <td> for focusin/focusout), then drive real focusin/focusout DOM
+ * events — the same events a live user click/tab produces — rather than reaching
+ * into jsroll's private closures, so tests exercise the library exactly as shipped.
+ */
+window.buildGrid = function (rows, cols) {
+    document.getElementById('host').innerHTML = '';
+    var table = document.createElement('table');
+    var tbody = document.createElement('tbody');
+    for (var r = 0; r < rows; r++) {
+        var tr = document.createElement('tr');
+        for (var c = 0; c <= cols; c++) {
+            var td = document.createElement('td');
+            td.innerHTML = c === 0 ? ('row' + r) : '';
+            tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    document.getElementById('host').appendChild(table);
+    ui.el(table);       // wrap: gives table.ui / table.css, required by grid()
+    grid(table);        // installs table.cell/.row/.col + wires focusin/focusout on data cells
+    window.__table = table;
+    return true;
+};
+
+function cellEl(r, c) { return window.__table.rows[r].cells[c]; }
+
+// Simulates: user clicks cell -> types text (optionally "=formula") -> tabs away.
+// Uses real dispatched events so grid.js's own focusin/focusout handlers run,
+// exactly as in a browser session (this is what actually populates/consumes
+// the formula dependency graph — see calkedCell.focus/.blur in jsroll.ui.grid.js).
+window.editCell = function (r, c, text) {
+    var el = cellEl(r, c);
+    el.dispatchEvent(new FocusEvent('focusin', { bubbles: true, cancelable: true }));
+    el.innerHTML = text;
+    el.dispatchEvent(new FocusEvent('focusout', { bubbles: true, cancelable: true }));
+    return true;
+};
+
+window.getCellHTML = function (r, c) { return cellEl(r, c).innerHTML; };
+window.getCellFormula = function (r, c) { return cellEl(r, c).getAttribute('formula'); };
+window.hasCellRef = function (r, c) { return cellEl(r, c).hasOwnProperty('ref') ? Object.keys(cellEl(r, c).ref) : null; };
+window.hasCellDepend = function (r, c) { return cellEl(r, c).hasOwnProperty('depend') ? Object.keys(cellEl(r, c).depend) : null; };
+
+// Wait for the async recalculation chain: depend() schedules calc() via
+// setTimeout(fn, 0), and each hop can schedule further hops, so a single
+// macrotask flush isn't always enough for chains/diamonds. Poll a couple of
+// frames instead of a single setTimeout(0).
+window.settleAsync = function () {
+    return new Promise(function (resolve) {
+        var n = 0;
+        function tick() { if (++n >= 6) resolve(true); else setTimeout(tick, 10); }
+        tick();
+    });
+};
+</script>
+</body>
+</html>

@@ -12,3 +12,4 @@ library*
 public/fonts
 public/css/fonts
 .phpunit.cache/
+node_modules/

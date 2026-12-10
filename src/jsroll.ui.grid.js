@@ -73,35 +73,70 @@
     };
 
     var cursor = new g.Cursor();
+    var key = function (cell) { return cell.parentNode.rowIndex + ':' + cell.cellIndex; };
+
+    // Снимает зависимости ячейки. table.cell(r, c) без asContent: нужен ЭЛЕМЕНТ ячейки, а не её текст
+    // (раньше передавалось true, и очистка никогда не срабатывала).
     var refless = function(table) {
         if (this.hasOwnProperty('ref')) {
             for (var x in this.ref) if (Object.prototype.hasOwnProperty.call(this.ref,x)) {
-                var idx = x.split(':'), ref = table.cell(idx[0],idx[1],true);
-                if (ref && ref.hasOwnProperty('depend')) delete ref.depend[this.parentNode.rowIndex+':'+this.cellIndex];
+                var idx = x.split(':'), ref = table.cell(idx[0],idx[1]);
+                if (ref && ref.hasOwnProperty('depend')) delete ref.depend[key(this)];
             }
+            // ref — JS-свойство элемента, а не атрибут: removeAttribute('ref') ничего не удалял
+            delete this.ref;
             this.removeAttribute('ref');
         }
     };
-    var depend = function(table) {
+
+    // Пересчитывает зависимые ячейки. chain — ключи ячеек текущей цепочки пересчёта:
+    // без неё циклическая зависимость (A -> B -> A) пересчитывалась бы бесконечно через setTimeout.
+    var depend = function(table, chain) {
         if (this.hasOwnProperty('depend')) {
             var idx, ref;
             for (var x in this.depend) if (Object.prototype.hasOwnProperty.call(this.depend,x)) {
                 idx = x.split(':');
-                ref = table.cell(idx[0],idx[1],true);
+                ref = table.cell(idx[0],idx[1]);
+                if (!ref) { delete this.depend[x]; continue; } // ячейка удалена
                 (function (target) {
-                    setTimeout(function () { calc.call(target, table); }, 0);
+                    setTimeout(function () { calc.call(target, table, chain); }, 0);
                 })(ref);
             }
         }
     };
-    var calc = function(table) {
+
+    // this.cellValue(row, col) внутри формулы: возвращает ЗНАЧЕНИЕ ячейки и регистрирует зависимость.
+    var bindCellValue = function (table) {
+        if (!this.cellValue) this.cellValue = function (rowIndex, cellIndex) {
+            var ref = table.cell(rowIndex, cellIndex);
+            if (!ref) throw new Error('#REF! ' + rowIndex + ':' + cellIndex);
+            if (!ref.hasOwnProperty('depend')) ref.depend = {};
+            if (!this.hasOwnProperty('ref')) this.ref = {};
+            this.ref[rowIndex + ':' + cellIndex] = true;
+            ref.depend[key(this)] = true;
+            return table.cell(rowIndex, cellIndex, true);
+        };
+    };
+
+    var calc = function(table, chain) {
+        chain = chain || [];
+        var k = key(this);
+        if (chain.indexOf(k) !== -1) { this.textContent = '#CYCLE!'; return; } // циклическая зависимость
+        chain = chain.concat(k);
+
         refless.call(this, table);
         var formula = this.ui.attr('formula');
         if (formula) {
+            bindCellValue.call(this, table);
+            // this внутри формулы — ячейка (так задумана cellValue), table и cell доступны по имени
+            var cell = this;
             var fn = function () { return eval(formula); };
-            try { this.innerHTML = fn.call(table); } catch(e) { this.innerHTML = e.message; }
+            try {
+                var v = fn.call(cell);
+                this.innerHTML = (v === undefined || v === null) ? '' : v;
+            } catch(e) { this.textContent = e.message; }
         }
-        depend.call(this, table);
+        depend.call(this, table, chain);
     };
 
     var focus = function(table, fn) {
@@ -113,6 +148,7 @@
     };
 
     var blur = function (table, fn) {
+        if (this.contentEditable !== 'true') return false;
         this.css.del('active');
         this.removeAttribute('contenteditable'); // this.contentEditable = false;
         if (typeof fn === 'function') return fn.call(this, table); else
@@ -133,14 +169,7 @@
 
     var calkedCell = {
         focus: function (table) {
-            if (!this.cellValue) this.cellValue = function (rowIndex, cellIndex) {
-                var ref = table.cell(rowIndex, cellIndex);
-                if (!ref.hasOwnProperty('depend')) ref.depend = {};
-                if (!this.hasOwnProperty('ref')) this.ref = {};
-                this.ref[rowIndex + ':' + cellIndex] = true;
-                ref.depend[this.parentNode.rowIndex + ':' + this.cellIndex] = true;
-                return table.cell(rowIndex, cellIndex);
-            };
+            bindCellValue.call(this, table);
             var formula = this.ui.attr('formula');
             if (formula) { this.innerHTML = '=' + formula; }
             cursor.at(this);

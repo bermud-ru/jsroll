@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 #
 # @category CLI script build jsroll library
 # @author Андрей Новиков <andrey@novikov.be>
@@ -25,14 +25,17 @@ echo " /**
 for js in ${extra[@]}
 do
 fname="${js%.*}.min.${js##*.}"
-[[ -f ./$js ]] && java -jar yuicompressor-2.4.8.jar ./$js -o ./$fname
+if [[ -f ./yuicompressor-2.4.8.jar ]]; then
+    java -jar ./yuicompressor-2.4.8.jar ./$js -o ./$fname
+else
+    npx --yes terser ./$js --compress --mangle -o ./$fname
+fi
 if [ -f ./$fname ]; then
 cat ./$fname >> ../build/jsroll.min.js
 rm ./$fname
 else                                                                                                                                  
 printf "$js : Fail\n" 
-rm ./jsroll.min.sha384 
-exit
+exit 1
 fi
 done
 #cshasum -b -a 384 ../build/jsroll.min.js | awk '{ print $1 }' | xxd -r -p | base64 > ./jsroll.ui.min.sha384 

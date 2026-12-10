@@ -1728,7 +1728,12 @@
         var compile = function( str ) {
                 var f = '$'+uuid().replace(/-/g,'');
                 var source = str.replace(/\/\*([^*]|[\r\n]|(\*+([^*\/]|[\r\n])))*\*+\/|\/\/[^\r\n]*|\<![\-\-\s\w\>\/]*\>/igm,'').replace(/\>\s+\</g,'><').trim(),tag = ['{%','%}'];
-                if (!source.match(/{%(.*?)%}/g) && source.match(/<%(.*?)%>/g)) tag = ['<%','%>'];
+                // Стиль тегов определяется тем, какой из них встречается в тексте ПЕРВЫМ:
+                // «<% %>» — внешний уровень, «{% %}» — вложенный (см. docs/KNOWN-CONTRACTS.md).
+                // Раньше любое «{%…%}» в тексте переключало ВЕСЬ шаблон на «{% %}», и цикл <% … %> выводился как текст.
+                // [\s\S] вместо «.» — многострочные блоки раньше не распознавались.
+                var angle = source.search(/<%[\s\S]*?%>/), curly = source.search(/{%[\s\S]*?%}/);
+                if (angle !== -1 && (curly === -1 || angle < curly)) tag = ['<%','%>'];
                 // source = source.replace(/"(?=[^<%]*%>)/g,'&quot;').replace(/'(?=[^<%]*%>)/g,'&#39;');
                 return source.length ? new Function(f,"var p=[], print=function(){ p.push.apply(p,arguments); }; with("+f+"){p.push('"+
                 source.replace(/[\r\t\n]/g," ").split(tag[0]).join("\t").replace(re("/((^|"+tag[1]+")[^\t]*)'/g"),"$1\r").replace(re("/\t=(.*?)"+tag[1]+"/g"),"',$1,'")
